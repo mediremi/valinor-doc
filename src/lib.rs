@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod bytes;
+mod cfb;
 mod docx;
 mod docx_numbers;
 mod flow;
