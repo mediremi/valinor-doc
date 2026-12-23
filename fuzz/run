@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs a target, or both: fuzz/run [docx|doc|all] [seconds each]
+#
+# What it finds goes in fuzz/artifacts, and what it learns in fuzz/corpus. An
+# input that takes 10 seconds or a gigabyte is a finding.
+set -euo pipefail
+# So that rustup takes the toolchain that's named here
+cd "$(dirname "$0")"
+
+target=${1:-all}
+seconds=${2:-60}
+
+targets=(docx doc)
+if [ "$target" != all ]; then
+  targets=("$target")
+fi
+
+failed=0
+for target in "${targets[@]}"; do
+  mkdir -p "corpus/$target"
+  cargo fuzz run "$target" "corpus/$target" "seeds/$target" ../tests/files -- \
+    -dict=word.dict -max_total_time="$seconds" -max_len=65536 -timeout=10 \
+    -malloc_limit_mb=1024 -rss_limit_mb=2048 -print_final_stats=1 || failed=1
+done
+exit "$failed"

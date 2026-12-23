@@ -14,6 +14,9 @@ mod numbers;
 mod xml;
 mod zip;
 
+#[cfg(fuzzing)]
+pub mod fuzzing;
+
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]
 mod made;

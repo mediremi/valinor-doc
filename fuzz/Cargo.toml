@@ -1,0 +1,31 @@
+[package]
+name = "valinor-doc-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+miniz_oxide = "0.9.1"
+valinor-doc = { path = ".." }
+
+# A workspace of its own, with its own Cargo.lock, so that nothing here
+# changes what valinor-doc is built from
+[workspace]
+
+[[bin]]
+name = "docx"
+path = "targets/docx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "doc"
+path = "targets/doc.rs"
+test = false
+doc = false
+bench = false
