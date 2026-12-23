@@ -5,6 +5,7 @@
 
 mod bytes;
 mod flow;
+mod numbers;
 mod zip;
 
 #[cfg(test)]
