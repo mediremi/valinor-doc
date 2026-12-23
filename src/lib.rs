@@ -3,7 +3,13 @@
 
 #![forbid(unsafe_code)]
 
+mod bytes;
 mod flow;
+mod zip;
+
+#[cfg(test)]
+#[path = "../tests/made/mod.rs"]
+mod made;
 
 /// Why a file has no text to give. It never quotes the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
