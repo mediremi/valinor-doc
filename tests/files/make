@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Makes the documents here from demanda.rtf, on macOS
+set -euo pipefail
+cd "$(dirname "$0")"
+for format in doc docx; do
+  textutil -convert "$format" demanda.rtf -output "demanda.$format"
+done
