@@ -5,6 +5,8 @@
 
 mod bytes;
 mod cfb;
+mod doc;
+mod doc_numbers;
 mod docx;
 mod docx_numbers;
 mod flow;
@@ -60,6 +62,8 @@ impl Document {
 pub fn read(file: &[u8]) -> Result<Document> {
     if file.starts_with(b"PK\x03\x04") {
         docx::read(file)
+    } else if file.starts_with(&cfb::MAGIC) {
+        doc::read(file)
     } else {
         Err(Refusal::NotWord)
     }
