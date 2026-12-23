@@ -1,0 +1,29 @@
+[package]
+name = "valinor-doc"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+description = "The text of a Word document, .docx or .doc"
+publish = false
+
+[lib]
+doctest = false
+
+# `cargo fuzz` sets it (see fuzz/)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+# Neither has any `unsafe`. Of what they use, `memchr` does.
+[dependencies]
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+quick-xml = "0.42.0"
+
+[profile.release]
+strip = true
+
+# What's released
+[profile.dist]
+inherits = "release"
+lto = true
+codegen-units = 1
