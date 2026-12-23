@@ -4,8 +4,11 @@
 #![forbid(unsafe_code)]
 
 mod bytes;
+mod docx;
+mod docx_numbers;
 mod flow;
 mod numbers;
+mod xml;
 mod zip;
 
 #[cfg(test)]
@@ -26,3 +29,37 @@ pub enum Refusal {
 }
 
 type Result<T> = std::result::Result<T, Refusal>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Document {
+    /// The text between the page breaks that the file has.
+    pub pages: Vec<String>,
+    /// Whether they seem to be its pages: there are as many as the program that
+    /// saved the file says, and none has more text than a page can. If not, a
+    /// "page" may be several.
+    pub is_paged: bool,
+}
+
+/// Some programs say that every document has one page. A full page of small print
+/// has fewer characters than this.
+const MOST_ON_A_PAGE: usize = 6_000;
+
+impl Document {
+    fn new(pages: Vec<String>, counted: Option<usize>) -> Self {
+        Self {
+            is_paged: counted == Some(pages.len())
+                && pages
+                    .iter()
+                    .all(|page| page.chars().count() <= MOST_ON_A_PAGE),
+            pages,
+        }
+    }
+}
+
+pub fn read(file: &[u8]) -> Result<Document> {
+    if file.starts_with(b"PK\x03\x04") {
+        docx::read(file)
+    } else {
+        Err(Refusal::NotWord)
+    }
+}
