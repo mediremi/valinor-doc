@@ -8,6 +8,9 @@ use std::collections::HashMap;
 /// some 20 MB.
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 
+/// How much of a compressed file is read for its start
+const MAX_START: usize = 4096;
+
 /// The end of a zip, before a comment of up to 64 KB
 const END_BYTES: usize = 22;
 const MAX_COMMENT: usize = 65_535;
@@ -24,6 +27,8 @@ struct Entry {
     /// What its content's checksum should be
     checksum: u32,
     compressed: usize,
+    /// How long it says that its content is
+    size: usize,
     at: usize,
 }
 
@@ -53,11 +58,11 @@ impl<'a> Zip<'a> {
                 method: u16_at(file, at + 10)?,
                 checksum: u32_at(file, at + 16)?,
                 compressed: usize_at(file, at + 20)?,
+                size: usize_at(file, at + 24)?,
                 at: usize_at(file, at + 42)?,
             };
             let extra = slice(file, at + 46 + name_length, extra_length)?;
-            let is_long = u32_at(file, at + 24)? == u32::MAX;
-            entry.read_long_sizes(extra, is_long)?;
+            entry.read_long_sizes(extra)?;
             entries.entry(simple(&name)).or_insert(entry);
             at += 46 + name_length + extra_length + comment_length;
         }
@@ -73,16 +78,7 @@ impl<'a> Zip<'a> {
         let Some(entry) = self.entries.get(&simple(name)) else {
             return Ok(None);
         };
-        if entry.is_encrypted {
-            return Err(Refusal::Protected);
-        }
-        if slice(self.file, entry.at, 4)? != b"PK\x03\x04" {
-            return Err(Refusal::Unreadable);
-        }
-        let name_length = u16_at(self.file, entry.at + 26)? as usize;
-        let extra_length = u16_at(self.file, entry.at + 28)? as usize;
-        let start = entry.at + 30 + name_length + extra_length;
-        let data = slice(self.file, start, entry.compressed)?;
+        let data = entry.data(self.file)?;
         // Something small can take long to decompress to nothing, for many names
         let left = self.bytes_left.checked_sub(data.len());
         self.bytes_left = left.ok_or(Refusal::TooMuch)?;
@@ -97,18 +93,54 @@ impl<'a> Zip<'a> {
         self.bytes_left = self.bytes_left.saturating_sub(content.len());
         Ok(Some(content))
     }
+
+    /// Up to so many bytes of a file's start, which aren't checked, and how long it says
+    /// that it is.
+    pub fn start_of(&self, name: &str, most: usize) -> Result<Option<(Vec<u8>, usize)>> {
+        use miniz_oxide::inflate::decompress_to_vec_with_limit;
+        let Some(entry) = self.entries.get(&simple(name)) else {
+            return Ok(None);
+        };
+        // The rest isn't needed for so little
+        let data = entry.data(self.file)?;
+        let data = &data[..data.len().min(MAX_START)];
+        let mut start = match entry.method {
+            0 => data[..data.len().min(most)].to_vec(),
+            8 => decompress_to_vec_with_limit(data, most).unwrap_or_else(|error| error.output),
+            _ => return Err(Refusal::Unreadable),
+        };
+        start.truncate(most);
+        Ok(Some((start, entry.size)))
+    }
+
+    /// The files' names, in lower case.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
 }
 
 impl Entry {
+    fn data<'a>(&self, file: &'a [u8]) -> Result<&'a [u8]> {
+        if self.is_encrypted {
+            return Err(Refusal::Protected);
+        }
+        if slice(file, self.at, 4)? != b"PK\x03\x04" {
+            return Err(Refusal::Unreadable);
+        }
+        let name_length = u16_at(file, self.at + 26)? as usize;
+        let extra_length = u16_at(file, self.at + 28)? as usize;
+        slice(file, self.at + 30 + name_length + extra_length, self.compressed)
+    }
+
     /// Some programs write sizes in 64 bits even if they're small.
-    fn read_long_sizes(&mut self, extra: &[u8], has_long_size: bool) -> Result<()> {
+    fn read_long_sizes(&mut self, extra: &[u8]) -> Result<()> {
         const LONG: usize = u32::MAX as usize;
         let mut at = 0;
         while at + 4 <= extra.len() {
             let length = u16_at(extra, at + 2)? as usize;
             if u16_at(extra, at)? == 1 {
-                let mut from = at + 4 + if has_long_size { 8 } else { 0 };
-                for number in [&mut self.compressed, &mut self.at] {
+                let mut from = at + 4;
+                for number in [&mut self.size, &mut self.compressed, &mut self.at] {
                     if *number == LONG {
                         // Nothing that fits in memory needs the upper half
                         *number = usize_at(extra, from)?;
@@ -153,7 +185,7 @@ fn checksum(content: &[u8]) -> u32 {
 }
 
 /// Names are the same whatever their case.
-fn simple(name: &str) -> String {
+pub fn simple(name: &str) -> String {
     name.trim_start_matches('/')
         .replace('\\', "/")
         .to_lowercase()
@@ -182,13 +214,24 @@ mod tests {
             method: 0,
             checksum: 0,
             compressed: u32::MAX as usize,
+            size: u32::MAX as usize,
             at: 5,
         };
         let mut extra = vec![9, 9, 1, 0, 0, 1, 0, 16, 0];
         extra.extend(700u64.to_le_bytes());
         extra.extend(300u64.to_le_bytes());
-        entry.read_long_sizes(&extra, true).unwrap();
-        assert_eq!((entry.compressed, entry.at), (300, 5));
+        entry.read_long_sizes(&extra).unwrap();
+        assert_eq!((entry.size, entry.compressed, entry.at), (700, 300, 5));
+    }
+
+    #[test]
+    fn the_start_of_a_file_is_only_that() {
+        for is_compressed in [false, true] {
+            let file = zip(&[("A", &b"foja".repeat(9_000))], is_compressed);
+            let zip = Zip::open(&file).unwrap();
+            assert_eq!(zip.start_of("a", 6), Ok(Some((b"fojafo".to_vec(), 36_000))));
+            assert_eq!(zip.start_of("b", 6), Ok(None));
+        }
     }
 
     #[test]

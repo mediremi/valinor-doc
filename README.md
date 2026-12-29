@@ -1,6 +1,7 @@
 # valinor-doc
 
-Reads the text of a Word document: a .docx, or a .doc of Word 97 to 2003.
+Reads the text of a Word document: a .docx, or a .doc of Word 97 to 2003. It also
+describes a .docx for another program to draw it.
 
 It's made for our own needs, and may change with them: there's no promise of
 support or of stability, and it doesn't take outside contributions.
@@ -9,13 +10,15 @@ support or of stability, and it doesn't take outside contributions.
 
 The document goes in by standard input:
 
-    valinor-doc pages < document.docx
+    valinor-doc pages < document.docx      its text, page by page
+    valinor-doc template < document.docx   its layout, as JSON
+    valinor-doc picture 0 < document.docx  one of the pictures in that JSON
 
-It writes 1 if these are the document's pages, or 0 if they may not be (see
+`pages` writes 1 if these are the document's pages, or 0 if they may not be (see
 below), then how many there are, then for each its text's length in bytes and its
 text in UTF-8. The numbers have 32 bits, the highest first.
 
-It writes nothing else, not even an error's message, which could quote the
+It never writes anything else, not even an error's message, which could quote the
 document. Its exit status says what happened:
 
 | Status | |
@@ -26,6 +29,10 @@ document. Its exit status says what happened:
 | 4 | It's damaged |
 | 5 | It's over a limit: it took more than 1 GB of memory, or has too much in it |
 | 6 | It isn't a .docx, nor a .doc of Word 97 or later. RTF, OpenDocument and Word 95 aren't |
+| 7 | What's asked for isn't there: there's no such picture |
+| 8 | It has tracked changes or comments |
+| 9 | It's Word's, but not a plain .docx, and only `pages` can read it: a .doc, a template (.dotx), or a file with macros, a signature, XML that isn't UTF-8 or other documents in it. Saving it again as a .docx is enough |
+| 10 | The picture isn't a PNG, a JPEG or a GIF, or is over 10 MB |
 
 Anything else, such as being stopped by a signal, is a bug.
 
@@ -79,6 +86,124 @@ style's. Bullets are "•". A number is left out, and only its text is there, if
 Numbers in words are masculine ("Primero"), as Word has no feminine ones. "Primero"
 and so on are only read up to ten, as how Word spells the rest isn't known.
 
+## `template`
+
+It takes a plain .docx of up to 10 MB, and writes up to 5 MB of JSON:
+
+```json
+{
+  "parts": ["word/document.xml", "word/header1.xml"],
+  "pictures": ["png", null],
+  "default": {"font": "Calibri", "size": 11},
+  "sections": [{
+    "start": "page", "page": [612, 792], "margins": [72, 72, 72, 72],
+    "header_at": 36, "footer_at": 36, "header": {"default": 0}, "footer": {},
+    "body": [
+      {"at": [0, 0], "align": "center", "space": [0, 8], "line": 1.15, "keep_next": true,
+       "number": {"t": "1.", "b": true}, "runs": [
+        {"t": "Lease of ", "from": 0, "b": true},
+        {"t": "A Street 1", "from": 9}
+      ]},
+      {"widths": [234, 234], "borders": true, "rows": [
+        {"cells": [{"across": 1, "down": 1, "blocks": []}]}
+      ]}
+    ]
+  }],
+  "headers": [[
+    {"at": [1, 0], "runs": [
+      {"object": "picture", "from": 0, "picture": 0, "width": 120, "height": 40},
+      {"t": "Page ", "from": 1},
+      {"t": "1", "from": 6, "locked": true, "number": "page"}
+    ]}
+  ]],
+  "notes": [],
+  "left_out": []
+}
+```
+
+Lengths are in points. What's optional below is left out if it's false, nothing or
+the default.
+
+**A place** in the document is a part, a paragraph and where it starts and ends in the
+paragraph's text. `at` has the first two: the index in `parts`, and the number of the
+paragraph there. `from` is where a run starts, in units of UTF-16, as in JavaScript. A
+paragraph's text is that of all of its runs joined; an object and a page or column
+break are one unit each.
+
+- `pictures`: the kind of each, `png`, `jpeg` or `gif`, or null if `picture` won't
+  give it.
+- `default`: the document's `font` and `size`. Without a font, Word uses Times New Roman.
+- `sections`: `start` is how it starts: `page`, `continuous`, `column`, `odd` or `even`.
+  `page` is its width and height, and `margins` its top, right, bottom and left. Word
+  gives the header or footer more room if it needs it, unless the margin is negative.
+  Optional: `columns` (how many, and the space between them), `first_number` if page
+  numbers start again, and `number_format`, by its name in the standard (`upperRoman`).
+- `header` and `footer`: the index in `headers` of the one for each kind of page. With
+  `own_first`, the section's first page has `first`, or nothing if it isn't there, and
+  with `own_even` even pages have `even`. All the others have `default`.
+- A paragraph's optional `align` (`center`, `right` or `justify`), `indent` (from the
+  left, of the first line from that, and from the right), `space` (before and after),
+  `line` (times the font's height), `line_exactly`, `line_at_least`, `page_before`,
+  `keep_next`, `keep_lines`, `widow_control` (true unless it's there), and `number`. An
+  empty one can have a `font` and `size`.
+- Between two paragraphs there's the larger of the space after one and that before the
+  other, not both, unless the document has `adds_spaces`.
+- A paragraph can have `borders`, a list of which of `top`, `right`, `bottom`, `left` and
+  `between` it has. Those next to each other with the same ones and the same indent are in
+  one box: between them there's only a line if they have `between`, which is nothing
+  otherwise.
+- One without text is `locked` if it's in what Word works out: nothing can be put there.
+- A `number` has its text (`t`), as in `pages`, and what a run can have of how it looks. It
+  starts where the first line does, unless its `align` is `right`, when it ends there, or
+  `center`. After it there's a tab, unless `then` is `space` or `nothing`.
+- A run's optional `b`, `i`, `u`, `strike`, `caps`, `font` and `size`, its `color` as six
+  hexadecimal digits, and its `highlight`: the same, or a name that Word has for one
+  (`yellow`, `darkBlue`). Without a `color`, text on a dark one is white.
+- `locked` text is what Word works out by itself, such as a field's result or a note's
+  number, and what's chosen in a form's list or box (☐ or ☒). What someone wrote in a link,
+  a form or a merge isn't, nor are the document's properties. A cross-reference (`REF`) is
+  if it has all of its bookmark's text, in one paragraph and as it is there. If it's a
+  page's, `number` is `page`, `pages` (how many there are) or `section_pages`, with a
+  `format` if it has its own; its text may be empty.
+- `{"break": "page", "from": 7}` is a page break, or a `column` break. `last_page` is
+  where a page started when Word last saved it: a hint, which isn't in the text.
+- An `object` is a `picture`, `shape`, `chart` or `equation`, most with a `width` and a
+  `height`. A picture has its index in `pictures`, if it can be shown, its `alt` text, and
+  what's cut (`crop`) from its left, top, right and bottom, in percent. A shape has the
+  `blocks` that are in it. A horizontal line across the column is a shape without a `width`.
+- One that isn't in the line of text has an `anchor`: `x` and `y`, each with what it's
+  `from` (`page`, `margin`, `column`, `paragraph` or another of the standard's) and an
+  `offset` or an `align`; `wrap` (`square`, `tight`, `through`, `top_bottom` or `none`);
+  and `behind` if it's behind the text.
+- A table's `widths` are those of its columns, which can be more or fewer than its cells
+  go over in a damaged one. If `borders` is true, each cell has one at each side.
+  Otherwise, those that have any have their own `borders`: which of `top`, `right`,
+  `bottom` and `left`. There's one between two cells if either has it.
+- A table's cells go over `across` columns and `down` rows, and those that others go
+  over aren't there. Optional in a row: `height`, `header` if it's repeated on each page,
+  and `whole` if it isn't split between pages.
+- `notes`: the footnotes and endnotes, in the order that the text refers to them: each
+  has its `number`, which is `[1]`, `[i]` or its own mark (`*`), as it is in the text, and
+  the `blocks` that it says.
+- `left_out`: the kinds of objects that can only be drawn as a box.
+
+Its strings are what the document has: escape them. It isn't all that Word knows, so a
+page can end elsewhere than in Word. These aren't there:
+
+- Of text: superscript, small capitals and the space between letters
+- Of paragraphs: tab stops, shading, frames (`framePr`), and how borders look
+- Of tables: alignment, indent (`tblInd`), where one that floats is (`tblpPr`), cells'
+  margins, colours and vertical alignment, conditional formats, how borders look, and
+  whether heights are exact
+- Of pages: mirrored margins, borders, line numbers, vertical alignment, and columns of
+  different widths
+- That a picture is rotated
+
+Hidden text is there as if it
+weren't hidden, and a character of a font of symbols is "□".
+
+Nothing outside of the file is ever fetched, so a picture that's only linked is a box.
+
 ## How it's safe
 
 It's made to be safe with a damaged or malicious document: it opens no files,
@@ -91,7 +216,8 @@ strangers' documents should still limit its time and memory, and what it can ope
 - What's decompressed is limited to 128 MB for a document, and the memory that it
   asks for to 1 GB.
 - XML that defines its own entities is refused, and nothing takes more stack for
-  being deep. Tables and text boxes can be 32 deep in each other.
+  being deep. Tables and text boxes can be 32 deep in each other, and for `template`,
+  elements 1,000.
 - A chain of sectors that goes round is refused, as are pieces of text that
   together are longer than the file.
 - A document of more than 20,000 pages is refused.
@@ -118,13 +244,13 @@ To build the program that's released, for this computer or for any Linux:
 
 ### Fuzzing
 
-`fuzz/` has a target for each format, for
+`fuzz/` has a target for each format and for `template`, for
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), with AddressSanitizer:
 
     cargo install --locked cargo-fuzz --version 0.13.2
     fuzz/run docx 300
 
-runs one for five minutes, and `fuzz/run all 60` both for one each. What it finds
+runs one for five minutes, and `fuzz/run all 60` all of them for one each. What it finds
 is saved in `fuzz/artifacts`.
 
 ## Licence

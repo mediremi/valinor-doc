@@ -2,11 +2,23 @@
 //! which are up to the program that wrote them.
 
 use crate::{Refusal, Result};
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-/// XML is in UTF-8, or UTF-16 if it starts by saying so.
+/// XML is in UTF-8, or UTF-16 if it starts by saying so. The mark that says so isn't
+/// part of it.
 pub fn text(part: Vec<u8>) -> String {
+    let mut text = decoded(part);
+    if text.starts_with(MARK) {
+        text = text.trim_start_matches(MARK).to_owned();
+    }
+    text
+}
+
+/// What a part can start with, to say how it's encoded.
+pub const MARK: char = '\u{feff}';
+
+fn decoded(part: Vec<u8>) -> String {
     let units = |of: fn([u8; 2]) -> u16| -> Vec<u16> {
         let (pairs, _) = part[2..].as_chunks();
         pairs.iter().map(|pair| of(*pair)).collect()
@@ -61,9 +73,28 @@ pub fn attribute(element: &BytesStart, name: &str) -> Option<String> {
     Some(value.into_owned())
 }
 
+/// The character that a reference such as `&amp;` is.
+pub fn reference(e: &BytesRef) -> Result<char> {
+    let c = match &**e {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => e.resolve_char_ref().ok().flatten(),
+    };
+    c.ok_or(Refusal::Unreadable)
+}
+
 /// The number that a property has.
 pub fn number<T: std::str::FromStr>(element: &BytesStart, name: &str) -> Option<T> {
     attribute(element, name)?.parse().ok()
+}
+
+/// A length or a size, rounded, as some programs write them with decimals.
+pub fn rounded(element: &BytesStart, name: &str) -> Option<i32> {
+    let number: f64 = attribute(element, name)?.trim().parse().ok()?;
+    number.is_finite().then(|| number.round() as i32)
 }
 
 /// Whether a property that's there is on.

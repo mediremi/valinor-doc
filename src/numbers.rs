@@ -1,6 +1,7 @@
 //! The numbers that Word gives to paragraphs by itself, as in "1.", "II" or
 //! "Primero.-". Both formats have them in lists of nine levels.
 
+use quick_xml::events::BytesStart;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -44,6 +45,16 @@ pub struct Level {
     pub is_upper_case: bool,
     /// Whether its numbers are in Spanish, if it says so rather than its paragraphs
     pub is_spanish: Option<bool>,
+    /// How far from the left its paragraphs are, and their first line from that, in
+    /// twentieths of a point
+    pub indent: [Option<i32>; 2],
+    /// What says how its number looks, in a .docx
+    pub look: Vec<BytesStart<'static>>,
+    /// What's after its number, if it isn't a tab: a `space` or `nothing`
+    pub then: Option<&'static str>,
+    /// Whether its number ends where its first line starts (`right`), or goes round that
+    /// (`center`)
+    pub align: Option<&'static str>,
 }
 
 impl Level {
@@ -65,6 +76,10 @@ impl Default for Level {
             is_legal: false,
             is_upper_case: false,
             is_spanish: None,
+            indent: [None; 2],
+            look: Vec::new(),
+            then: None,
+            align: None,
         }
     }
 }
@@ -166,7 +181,7 @@ fn letter(n: u32) -> Option<String> {
     Some(letter.to_string().repeat(index as usize / 26 + 1))
 }
 
-fn roman(mut n: u32) -> Option<String> {
+pub fn roman(mut n: u32) -> Option<String> {
     const SIGNS: [(u32, &str); 13] = [
         (1000, "M"),
         (900, "CM"),

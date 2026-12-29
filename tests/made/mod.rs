@@ -81,6 +81,120 @@ pub fn p(text: &str) -> String {
     format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
 }
 
+const NAMESPACES: &str =
+    "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+    xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+    xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
+    xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
+    xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+    xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" \
+    xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" \
+    xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" \
+    xmlns:v=\"urn:schemas-microsoft-com:vml\" \
+    xmlns:o=\"urn:schemas-microsoft-com:office:office\" \
+    xmlns:w10=\"urn:schemas-microsoft-com:office:word\"";
+
+const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const KIND: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+
+/// The files of a .docx that Word would open, with the namespaces and kinds that it
+/// needs. Other parts are their kinds, IDs and what's in them, and an ID ending in
+/// "png" and so on is a picture's.
+pub fn files(body: &str, parts: &[(&str, &str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    let mut kinds = format!(
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+         <Default Extension=\"rels\" \
+         ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"png\" ContentType=\"image/png\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+         <Override PartName=\"/word/document.xml\" ContentType=\"{KIND}.document.main+xml\"/>"
+    );
+    let relations = "<Relationships \
+        xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
+    let mut of_document = relations.to_owned();
+    let mut files = Vec::new();
+    for (kind, id, content) in parts {
+        let name = if id.contains('.') {
+            id.to_string()
+        } else {
+            kinds += &format!(
+                "<Override PartName=\"/word/{id}.xml\" ContentType=\"{KIND}.{kind}+xml\"/>"
+            );
+            format!("{id}.xml")
+        };
+        of_document +=
+            &format!("<Relationship Id=\"{id}\" Type=\"{OFFICE}/{kind}\" Target=\"{name}\"/>");
+        let root = match *kind {
+            "header" => "w:hdr",
+            "footer" => "w:ftr",
+            "theme" => "a:theme",
+            kind => &format!("w:{kind}"),
+        };
+        let content = if *kind == "image" {
+            content.to_vec()
+        } else {
+            let content = std::str::from_utf8(content).unwrap();
+            format!("<{root} {NAMESPACES}>{content}</{root}>").into_bytes()
+        };
+        files.push((format!("word/{name}"), content));
+    }
+    let of_file = format!(
+        "{relations}<Relationship Id=\"d\" Type=\"{OFFICE}/officeDocument\" \
+         Target=\"word/document.xml\"/></Relationships>"
+    );
+    let document = format!("<w:document {NAMESPACES}><w:body>{body}</w:body></w:document>");
+    let start = [
+        ("[Content_Types].xml", kinds + "</Types>"),
+        ("_rels/.rels", of_file),
+        ("word/_rels/document.xml.rels", of_document + "</Relationships>"),
+        ("word/document.xml", document),
+    ];
+    let start = start.map(|(name, content)| (name.to_owned(), content.into_bytes()));
+    start.into_iter().chain(files).collect()
+}
+
+/// A .docx of parts that are apart by a zero byte, for the fuzz targets: the body, a
+/// header, footnotes, lists, styles, a theme, settings and a picture.
+pub fn parts_of(input: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let texts: Vec<_> = input
+        .splitn(8, |&byte| byte == 0)
+        .map(String::from_utf8_lossy)
+        .collect();
+    let text = |index: usize| texts.get(index).map_or("", |text| text);
+    let kinds = [
+        ("header", "h"),
+        ("footnotes", "f"),
+        ("numbering", "n"),
+        ("styles", "s"),
+        ("theme", "t"),
+        ("settings", "e"),
+        ("image", "i.png"),
+    ];
+    let parts: Vec<(&str, &str, &[u8])> = (1..)
+        .zip(kinds)
+        .map(|(index, (kind, id))| (kind, id, text(index).as_bytes()))
+        .collect();
+    files(text(0), &parts)
+}
+
+pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(name, content)| (name.as_str(), content.as_slice()))
+        .collect();
+    zip(&files, true)
+}
+
+/// A .docx that Word would open, of a body.
+pub fn whole(body: &str) -> Vec<u8> {
+    pack(&files(body, &[]))
+}
+
+/// A run of a .docx, with properties.
+pub fn r(properties: &str, text: &str) -> String {
+    format!("<w:r><w:rPr>{properties}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+}
+
 const SECTOR: usize = 512;
 const MINI: usize = 64;
 const CUTOFF: usize = 4096;

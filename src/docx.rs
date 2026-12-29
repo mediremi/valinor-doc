@@ -2,7 +2,8 @@
 
 use crate::docx_numbers::{style_name, Marks, Numbering};
 use crate::flow::{Fields, Flow, Place, Section, Start};
-use crate::xml::{attribute, elements, is_on, local, number, text};
+use crate::relations::Relations;
+use crate::xml::{attribute, is_on, local, number, reference, text};
 use crate::zip::Zip;
 use crate::{Document, Refusal, Result};
 use quick_xml::events::{BytesStart, Event};
@@ -34,15 +35,11 @@ type Notes = HashMap<String, String>;
 
 pub fn read(file: &[u8]) -> Result<Document> {
     let mut zip = Zip::open(file)?;
-    let package = Relations::read(&mut zip, "", "_rels/.rels")?;
-    let main = package.of_kind("/officeDocument");
-    let main = main.unwrap_or("word/document.xml").to_owned();
+    let main = Relations::of(&mut zip, "")?.main();
     let Some(document) = zip.read(&main)? else {
         return Err(Refusal::NotWord);
     };
-
-    let (folder, name) = main.rsplit_once('/').unwrap_or(("", &main));
-    let relations = Relations::read(&mut zip, folder, &format!("{folder}/_rels/{name}.rels"))?;
+    let relations = Relations::of(&mut zip, &main)?;
     let mut notes = [Notes::new(), Notes::new()];
     for (notes, kind) in notes.iter_mut().zip(["/footnotes", "/endnotes"]) {
         if let Some(part) = relations.of_kind(kind) {
@@ -88,64 +85,6 @@ pub fn read(file: &[u8]) -> Result<Document> {
         None => None,
     };
     Ok(Document::new(story.flow.into_pages(&sections)?, counted))
-}
-
-/// The parts that a part refers to. Those outside of the file are left out.
-struct Relations {
-    /// By their IDs
-    targets: HashMap<String, String>,
-    by_kind: Vec<(String, String)>,
-}
-
-impl Relations {
-    fn read(zip: &mut Zip, folder: &str, name: &str) -> Result<Self> {
-        let mut relations = Self {
-            targets: HashMap::new(),
-            by_kind: Vec::new(),
-        };
-        let Some(part) = zip.read(name)? else {
-            return Ok(relations);
-        };
-        elements(part, |name, element| {
-            let Some(e) = element.filter(|_| name == "Relationship") else {
-                return;
-            };
-            if attribute(e, "TargetMode").as_deref() == Some("External") {
-                return;
-            }
-            if let (Some(id), Some(kind), Some(target)) =
-                (attribute(e, "Id"), attribute(e, "Type"), attribute(e, "Target"))
-            {
-                let target = resolve(folder, &target);
-                relations.targets.insert(id, target.clone());
-                relations.by_kind.push((kind, target));
-            }
-        })?;
-        Ok(relations)
-    }
-
-    fn of_kind(&self, end: &str) -> Option<&str> {
-        let mut parts = self.by_kind.iter();
-        let part = parts.find(|(kind, _)| kind.ends_with(end));
-        part.map(|(_, target)| target.as_str())
-    }
-}
-
-fn resolve(folder: &str, target: &str) -> String {
-    if target.starts_with('/') {
-        return target.to_owned();
-    }
-    let mut path: Vec<&str> = folder.split('/').collect();
-    for name in target.split('/') {
-        match name {
-            "." => (),
-            ".." => {
-                path.pop();
-            },
-            name => path.push(name),
-        }
-    }
-    path.join("/")
 }
 
 /// What the document has in other parts. Only its body has numbers: whether those
@@ -248,16 +187,7 @@ impl Story {
                 Event::Text(e) if left_out.is_none() => story.text(&e),
                 Event::CData(e) if left_out.is_none() => story.text(&e),
                 Event::GeneralRef(e) if left_out.is_none() => {
-                    let c = match &*e {
-                        "amp" => Some('&'),
-                        "lt" => Some('<'),
-                        "gt" => Some('>'),
-                        "quot" => Some('"'),
-                        "apos" => Some('\''),
-                        _ => e.resolve_char_ref().ok().flatten(),
-                    };
-                    let c = c.ok_or(Refusal::Unreadable)?;
-                    story.text(c.encode_utf8(&mut [0; 4]));
+                    story.text(reference(&e)?.encode_utf8(&mut [0; 4]));
                 },
                 // Office doesn't allow them, and they can define entities
                 Event::DocType(_) => return Err(Refusal::Unreadable),
