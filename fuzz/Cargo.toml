@@ -36,3 +36,10 @@ path = "targets/template.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fill"
+path = "targets/fill.rs"
+test = false
+doc = false
+bench = false

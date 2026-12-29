@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a target, or all: fuzz/run [docx|doc|template|all] [seconds each]
+# Runs a target, or all: fuzz/run [docx|doc|template|fill|all] [seconds each]
 #
 # What it finds goes in fuzz/artifacts, and what it learns in fuzz/corpus. An
 # input that takes 10 seconds or a gigabyte is a finding.
@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 target=${1:-all}
 seconds=${2:-60}
 
-targets=(docx doc template)
+targets=(docx doc template fill)
 if [ "$target" != all ]; then
   targets=("$target")
 fi
