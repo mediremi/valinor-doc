@@ -4,7 +4,7 @@
 use crate::tree::Tree;
 use crate::xml::is_on;
 use crate::Result;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 /// What an object has for text.
@@ -19,7 +19,7 @@ pub struct Texts {
     pub fields: Vec<FieldParts>,
 }
 
-/// What there is to know of a field.
+/// Where a field is.
 #[derive(Default)]
 pub struct FieldParts {
     pub code: String,
@@ -27,6 +27,15 @@ pub struct FieldParts {
     repeats: Option<String>,
     /// Its result is text like any other
     pub is_text: bool,
+    /// The number of the one that it's in, or 0, and whether it's in the code of one
+    pub outer: u32,
+    pub is_in_code: bool,
+    /// It, if it's a single one
+    pub element: Option<usize>,
+    /// The elements of its code and of its marks, if it isn't
+    pub marks: Vec<usize>,
+    /// Those that its result has text in
+    pub runs: Vec<usize>,
 }
 
 /// Every `w:p` of a part is one, those in text boxes and what stands in for others
@@ -36,6 +45,8 @@ pub struct Paragraph {
     pub pieces: Vec<Piece>,
     /// The bookmarks that start and end in it, by their names
     pub bookmarks: Vec<(String, Range<u32>)>,
+    /// The number of the field that it starts in, or 0
+    pub field: u32,
     /// The fields that start in it, by their numbers less one
     pub fields: Range<usize>,
     /// Text can't be put at its start, as that's in a field's code, or in a result that Word
@@ -95,6 +106,8 @@ struct Story {
     fields: Vec<Field>,
     /// How many of them are still at their code
     at_code: usize,
+    /// The number of the outermost of these, or 0
+    code_of: u32,
     /// Those that are single elements: where each ends, and its index
     simple: Vec<(usize, usize)>,
 }
@@ -102,6 +115,9 @@ struct Story {
 impl Story {
     fn leave_code(&mut self) {
         self.at_code -= 1;
+        if self.at_code == 0 {
+            self.code_of = 0;
+        }
     }
 
     fn is_locked(&self) -> bool {
@@ -133,16 +149,29 @@ struct Reader<'t, 'a> {
     notes: [u32; 2],
 }
 
+/// Where a field repeats the text of a bookmark: its number, its paragraph and where its
+/// result starts there, and the part, the paragraph and the range of the bookmark.
+pub struct Repeat {
+    pub part: usize,
+    pub field: u32,
+    pub paragraph: usize,
+    pub from: u32,
+    pub of: (usize, usize),
+    pub range: Range<u32>,
+}
+
 /// Reads all the parts, with the fields that repeat a text of one of them. A field that
 /// should but has another, or is of several paragraphs, has text like any other: nobody
 /// can tell what should be there instead.
-pub fn read_all(trees: &[Tree]) -> Result<Vec<Texts>> {
+pub fn read_all(trees: &[Tree]) -> Result<(Vec<Texts>, Vec<Repeat>)> {
     let none = HashSet::new();
     let texts = trees
         .iter()
         .map(|tree| read(tree, &none))
         .collect::<Result<Vec<_>>>()?;
     let repeats = repeats(&texts);
+    let mut are_repeats = HashSet::new();
+    are_repeats.extend(repeats.iter().map(|repeat| (repeat.part, repeat.field)));
     let again = trees
         .iter()
         .zip(texts)
@@ -152,18 +181,17 @@ pub fn read_all(trees: &[Tree]) -> Result<Vec<Texts>> {
                 .zip(&texts.fields)
                 .filter(|(_, field)| field.repeats.is_some())
                 .map(|(number, _)| number)
-                .filter(|&number| !repeats.contains(&(part, number)))
+                .filter(|&number| !are_repeats.contains(&(part, number)))
                 .collect();
             if loose.is_empty() {
                 return Ok(texts);
             }
             read(tree, &loose)
         });
-    again.collect()
+    Ok((again.collect::<Result<_>>()?, repeats))
 }
 
-/// The parts and the numbers of the fields with the text of a bookmark as it is.
-fn repeats(all: &[Texts]) -> HashSet<(usize, u32)> {
+fn repeats(all: &[Texts]) -> Vec<Repeat> {
     let mut bookmarks = HashMap::new();
     for (part, texts) in all.iter().enumerate() {
         for (number, paragraph) in texts.paragraphs.iter().enumerate() {
@@ -179,9 +207,9 @@ fn repeats(all: &[Texts]) -> HashSet<(usize, u32)> {
     };
     // What the paragraphs with bookmarks say
     let mut said = HashMap::new();
-    let mut found = HashMap::new();
+    let mut found = BTreeMap::new();
     for (part, texts) in all.iter().enumerate() {
-        for Paragraph { pieces, .. } in &texts.paragraphs {
+        for (paragraph, Paragraph { pieces, .. }) in texts.paragraphs.iter().enumerate() {
             for result in pieces.chunk_by(|a, b| a.field == b.field) {
                 let field = result[0].field;
                 let parts = (field as usize)
@@ -200,12 +228,19 @@ fn repeats(all: &[Texts]) -> HashSet<(usize, u32)> {
                     && units(result) == whole[range.start as usize..range.end as usize];
                 // Not one that goes on elsewhere
                 let is_other = found.contains_key(&(part, field));
-                found.insert((part, field), is_same && !is_other);
+                let repeat = Repeat {
+                    part,
+                    field,
+                    paragraph,
+                    from: result[0].from,
+                    of,
+                    range: range.clone(),
+                };
+                found.insert((part, field), (is_same && !is_other).then_some(repeat));
             }
         }
     }
-    let repeats = found.into_iter().filter(|(_, is_repeat)| *is_repeat);
-    repeats.map(|(field, _)| field).collect()
+    found.into_values().flatten().collect()
 }
 
 /// The bookmark whose text a field repeats, in lower case.
@@ -267,8 +302,26 @@ impl Reader<'_, '_> {
 
     /// The number of a field that starts here.
     fn new_field(&mut self) -> u32 {
-        self.fields.push(FieldParts::default());
+        let story = self.story();
+        let outer = story.fields.last().map_or(0, |field| field.number);
+        let is_in_code = story.at_code > 0;
+        self.fields.push(FieldParts {
+            outer,
+            is_in_code,
+            ..FieldParts::default()
+        });
         self.fields.len() as u32
+    }
+
+    /// Keeps an element as part of a field, and of the code that this one is in.
+    fn mark(&mut self, element: usize, field: u32) {
+        let code_of = self.story().code_of;
+        for number in [field, code_of].into_iter().filter(|&number| number > 0) {
+            let marks = &mut self.fields[number as usize - 1].marks;
+            if marks.last() != Some(&element) {
+                marks.push(element);
+            }
+        }
     }
 
     fn paragraph(&mut self, paragraph: usize) -> Result<Paragraph> {
@@ -278,6 +331,7 @@ impl Reader<'_, '_> {
         let mut bookmarks = Vec::new();
         let first_field = self.fields.len();
         let story = self.story();
+        let field = story.fields.last().map_or(0, |field| field.number);
         let is_locked = story.at_code > 0 || story.is_locked();
         let mut at = paragraph + 1;
         while at < tree.elements[paragraph].next {
@@ -316,6 +370,7 @@ impl Reader<'_, '_> {
                     story.fields.push(field);
                     let field = &mut self.fields[number as usize - 1];
                     field.code = code;
+                    field.element = Some(at);
                     at + 1
                 },
                 (None, "oMath" | "oMathPara") => {
@@ -335,6 +390,7 @@ impl Reader<'_, '_> {
             element: paragraph,
             pieces: pieces.all,
             bookmarks,
+            field,
             fields: first_field..self.fields.len(),
             is_locked,
         })
@@ -349,6 +405,11 @@ impl Reader<'_, '_> {
         shown: usize,
     ) -> Result<()> {
         let tree = self.tree;
+        if self.story().at_code > 0 && !tree.is(shown, "fldChar") && !tree.is(shown, "rPr") {
+            let field = self.story().fields.last().filter(|field| field.is_at_code);
+            let number = field.map_or(0, |field| field.number);
+            self.mark(element, number);
+        }
         let text = match (tree.words_name(shown), tree.elements[shown].name) {
             (Some("t"), _) => {
                 let text = tree.text(shown)?;
@@ -454,6 +515,9 @@ impl Reader<'_, '_> {
             field.has_result = true;
             field.number
         });
+        if let Some(run) = run.filter(|_| field > 0) {
+            self.fields[field as usize - 1].runs.push(run);
+        }
         pieces.push(run, element, text, kind, field);
     }
 
@@ -462,8 +526,12 @@ impl Reader<'_, '_> {
         match kind {
             Some("begin") => {
                 let number = self.new_field();
+                self.mark(element, number);
                 let data = self.tree.child(element, "ffData");
                 let story = self.story();
+                if story.at_code == 0 {
+                    story.code_of = number;
+                }
                 story.at_code += 1;
                 story.fields.push(Field {
                     number,
@@ -473,6 +541,7 @@ impl Reader<'_, '_> {
                 });
             },
             Some("separate") => {
+                self.mark(element, last);
                 let field = self.story().fields.last();
                 if !field.is_some_and(|field| field.is_at_code) {
                     return;
@@ -499,6 +568,7 @@ impl Reader<'_, '_> {
                     story.leave_code();
                 }
                 let is_shown = story.at_code == 0 && !field.has_result;
+                self.mark(element, field.number);
                 if !is_shown {
                     return;
                 }

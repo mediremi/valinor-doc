@@ -53,6 +53,28 @@ pub fn zip(files: &[(&str, &[u8])], is_compressed: bool) -> Vec<u8> {
     out
 }
 
+/// The files in a zip that has nothing unusual in it.
+pub fn unzip(file: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let u16_at = |at: usize| u16::from_le_bytes([file[at], file[at + 1]]) as usize;
+    let u32_at = |at: usize| u16_at(at) | u16_at(at + 2) << 16;
+    let end = file.len() - 22;
+    let mut at = u32_at(end + 16);
+    let mut files = Vec::new();
+    for _ in 0..u16_at(end + 10) {
+        let name = &file[at + 46..at + 46 + u16_at(at + 28)];
+        let entry = u32_at(at + 42);
+        let start = entry + 30 + u16_at(entry + 26) + u16_at(entry + 28);
+        let data = &file[start..start + u32_at(at + 20)];
+        let content = match u16_at(at + 10) {
+            0 => data.to_vec(),
+            _ => miniz_oxide::inflate::decompress_to_vec(data).unwrap(),
+        };
+        files.push((String::from_utf8(name.to_vec()).unwrap(), content));
+        at += 46 + u16_at(at + 28) + u16_at(at + 30) + u16_at(at + 32);
+    }
+    files
+}
+
 /// A .docx of a body, and other parts: their kinds, IDs and what's in them.
 pub fn docx_with(body: &str, parts: &[(&str, &str, &str)]) -> Vec<u8> {
     let document = format!("<w:document><w:body>{body}</w:body></w:document>");

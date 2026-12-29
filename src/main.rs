@@ -5,6 +5,8 @@
 //!   and its text. The numbers have 32 bits, the highest first.
 //! - `valinor-doc template`: a .docx as JSON, to draw it and mark places in it.
 //! - `valinor-doc picture 0`: the first of the pictures in that JSON.
+//! - `valinor-doc fill`: a copy of a .docx with other texts in some of its places, which
+//!   come before it in the input (see `Place::read_all`).
 //!
 //! It opens no files and says nothing but its result. Why it has none is its
 //! exit status.
@@ -13,7 +15,7 @@ mod memory;
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
-use valinor_doc::{Document, Refusal};
+use valinor_doc::{Document, Place, Refusal};
 
 const WRONG_USAGE: u8 = 2;
 const PROTECTED: u8 = 3;
@@ -29,6 +31,7 @@ enum Command {
     Pages,
     Template,
     Picture(usize),
+    Fill,
 }
 
 fn main() -> ExitCode {
@@ -51,7 +54,7 @@ fn main() -> ExitCode {
             Ok(()) => return ExitCode::SUCCESS,
             Err(_) => UNREADABLE,
         },
-        Ok(Err(refusal)) => status(refusal),
+        Ok(Err(status)) => status,
         Err(_) => UNREADABLE,
     })
 }
@@ -66,17 +69,23 @@ fn command() -> Option<Command> {
     match args[..] {
         ["pages"] => Some(Command::Pages),
         ["template"] => Some(Command::Template),
+        ["fill"] => Some(Command::Fill),
         ["picture", number] => number.parse().ok().map(Command::Picture),
         _ => None,
     }
 }
 
-fn run(command: &Command, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-    match command {
+fn run(command: &Command, input: &[u8]) -> Result<Vec<u8>, u8> {
+    let output = match command {
         Command::Pages => valinor_doc::read(input).map(|document| framed(&document)),
         Command::Template => valinor_doc::template(input).map(String::into_bytes),
         Command::Picture(number) => valinor_doc::picture(input, *number),
-    }
+        Command::Fill => {
+            let (places, file) = Place::read_all(input).ok_or(WRONG_USAGE)?;
+            valinor_doc::fill(file, &places)
+        },
+    };
+    output.map_err(status)
 }
 
 fn status(refusal: Refusal) -> u8 {

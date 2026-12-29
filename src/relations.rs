@@ -56,7 +56,7 @@ impl Relations {
 }
 
 /// A part's name, from what a part in this folder calls it.
-fn resolve(folder: &str, target: &str) -> String {
+pub fn resolve(folder: &str, target: &str) -> String {
     if let Some(name) = target.strip_prefix('/') {
         return name.to_owned();
     }

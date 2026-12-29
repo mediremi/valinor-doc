@@ -27,7 +27,7 @@ const MAX_COLUMNS: usize = 63;
 const SIDES: [&str; 5] = ["top", "right", "bottom", "left", "between"];
 
 /// The kinds of headers and footers that a section has
-const PAGES: [&str; 3] = ["default", "first", "even"];
+pub const PAGES: [&str; 3] = ["default", "first", "even"];
 
 pub fn template(file: &[u8]) -> Result<String> {
     let mut package = Package::open(file)?;
@@ -42,7 +42,7 @@ pub fn template(file: &[u8]) -> Result<String> {
     let styles = Styles::read(styles.map(text), theme)?;
     let pictures = Pictures::find(&package)?;
     let trees = package.trees()?;
-    let texts = read_all(&trees)?;
+    let (texts, _) = read_all(&trees)?;
     let paragraphs: Vec<_> = texts.into_iter().map(|texts| texts.paragraphs).collect();
 
     let mut layout = Layout {

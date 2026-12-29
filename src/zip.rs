@@ -17,13 +17,18 @@ const MAX_COMMENT: usize = 65_535;
 
 pub struct Zip<'a> {
     file: &'a [u8],
-    entries: HashMap<String, Entry>,
+    entries: HashMap<String, Entry<'a>>,
     bytes_left: usize,
 }
 
-struct Entry {
-    is_encrypted: bool,
+struct Entry<'a> {
+    /// Its place in the zip's list, and its name as it is there
+    index: u16,
+    name: &'a [u8],
+    flags: u16,
     method: u16,
+    /// When it was changed: two bytes of time, then two of date
+    time: u32,
     /// What its content's checksum should be
     checksum: u32,
     compressed: usize,
@@ -45,17 +50,20 @@ impl<'a> Zip<'a> {
 
         let mut entries = HashMap::new();
         let mut at = usize_at(file, end + 16)?;
-        for _ in 0..u16_at(file, end + 10)? {
+        for index in 0..u16_at(file, end + 10)? {
             if slice(file, at, 4)? != b"PK\x01\x02" {
                 return Err(Refusal::Unreadable);
             }
             let name_length = u16_at(file, at + 28)? as usize;
             let extra_length = u16_at(file, at + 30)? as usize;
             let comment_length = u16_at(file, at + 32)? as usize;
-            let name = String::from_utf8_lossy(slice(file, at + 46, name_length)?);
+            let name = slice(file, at + 46, name_length)?;
             let mut entry = Entry {
-                is_encrypted: u16_at(file, at + 8)? & 1 != 0,
+                index,
+                name,
+                flags: u16_at(file, at + 8)?,
                 method: u16_at(file, at + 10)?,
+                time: u32_at(file, at + 12)?,
                 checksum: u32_at(file, at + 16)?,
                 compressed: usize_at(file, at + 20)?,
                 size: usize_at(file, at + 24)?,
@@ -63,7 +71,8 @@ impl<'a> Zip<'a> {
             };
             let extra = slice(file, at + 46 + name_length, extra_length)?;
             entry.read_long_sizes(extra)?;
-            entries.entry(simple(&name)).or_insert(entry);
+            let name = simple(&String::from_utf8_lossy(name));
+            entries.entry(name).or_insert(entry);
             at += 46 + name_length + extra_length + comment_length;
         }
         Ok(Self {
@@ -117,11 +126,71 @@ impl<'a> Zip<'a> {
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
     }
+
+    /// A copy of the zip in which some files, by their names in lower case, have
+    /// other contents, or aren't there. The rest are copied as they are, compressed.
+    pub fn with(&self, changes: &HashMap<String, Option<Vec<u8>>>) -> Result<Vec<u8>> {
+        let mut entries: Vec<_> = self.entries.iter().collect();
+        entries.sort_by_key(|(_, entry)| entry.index);
+        let mut out = Vec::new();
+        let mut directory = Vec::new();
+        let mut count: u16 = 0;
+        for (name, entry) in entries {
+            let packed;
+            let (method, checksum, data, size) = match changes.get(name) {
+                Some(None) => continue,
+                Some(Some(content)) => {
+                    packed = miniz_oxide::deflate::compress_to_vec(content, 6);
+                    (8, checksum(content), packed.as_slice(), content.len())
+                },
+                None => (entry.method, entry.checksum, entry.data(self.file)?, entry.size),
+            };
+            // From the version that's needed to the length of the name's extra data. Of
+            // the flags, the name's encoding is still so.
+            let mut about = vec![20, 0];
+            about.extend((entry.flags & 0x0800).to_le_bytes());
+            about.extend(method.to_le_bytes());
+            about.extend(entry.time.to_le_bytes());
+            about.extend(checksum.to_le_bytes());
+            for length in [data.len(), size] {
+                about.extend(short(length)?.to_le_bytes());
+            }
+            about.extend((entry.name.len() as u16).to_le_bytes());
+            about.extend([0; 2]);
+
+            directory.extend(b"PK\x01\x02\x14\x00");
+            directory.extend(&about);
+            directory.extend([0; 10]);
+            directory.extend(short(out.len())?.to_le_bytes());
+            directory.extend(entry.name);
+
+            out.extend(b"PK\x03\x04");
+            out.extend(&about);
+            out.extend(entry.name);
+            out.extend(data);
+            count += 1;
+        }
+        let start = short(out.len())?;
+        let length = short(directory.len())?;
+        out.extend(directory);
+        out.extend(b"PK\x05\x06\x00\x00\x00\x00");
+        out.extend(count.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(length.to_le_bytes());
+        out.extend(start.to_le_bytes());
+        out.extend([0; 2]);
+        Ok(out)
+    }
 }
 
-impl Entry {
+/// A size or a place of the zips that it writes, which are small.
+fn short(number: usize) -> Result<u32> {
+    u32::try_from(number).map_err(|_| Refusal::TooMuch)
+}
+
+impl Entry<'_> {
     fn data<'a>(&self, file: &'a [u8]) -> Result<&'a [u8]> {
-        if self.is_encrypted {
+        if self.flags & 1 != 0 {
             return Err(Refusal::Protected);
         }
         if slice(file, self.at, 4)? != b"PK\x03\x04" {
@@ -210,8 +279,11 @@ mod tests {
     #[test]
     fn sizes_can_be_in_64_bits() {
         let mut entry = Entry {
-            is_encrypted: false,
+            index: 0,
+            name: b"",
+            flags: 0,
             method: 0,
+            time: 0,
             checksum: 0,
             compressed: u32::MAX as usize,
             size: u32::MAX as usize,
@@ -231,6 +303,30 @@ mod tests {
             let zip = Zip::open(&file).unwrap();
             assert_eq!(zip.start_of("a", 6), Ok(Some((b"fojafo".to_vec(), 36_000))));
             assert_eq!(zip.start_of("b", 6), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_copy_has_the_same_files_but_those_that_change() {
+        let files: [(&str, &[u8]); 4] = [("B", b"uno"), ("a", b"dos"), ("c/", b""), ("d", b"x")];
+        for is_compressed in [false, true] {
+            let mut file = zip(&files, is_compressed);
+            // Sizes after the data rather than before it
+            file[6] |= 8;
+            file[14..26].fill(0);
+            let changes = [("a".into(), Some(b"tres".to_vec())), ("d".into(), None)];
+            let copy = Zip::open(&file).unwrap().with(&changes.into()).unwrap();
+            let mut copy = Zip::open(&copy).unwrap();
+            assert_eq!(copy.read("b").unwrap().unwrap(), b"uno");
+            assert_eq!(copy.read("a").unwrap().unwrap(), b"tres");
+            assert_eq!(copy.read("c/").unwrap().unwrap(), b"");
+            assert_eq!(copy.read("d"), Ok(None));
+            let mut entries: Vec<_> = copy.entries.values().collect();
+            entries.sort_by_key(|entry| entry.index);
+            assert_eq!(
+                entries.iter().map(|e| e.name).collect::<Vec<_>>(),
+                [&b"B"[..], b"a", b"c/"]
+            );
         }
     }
 

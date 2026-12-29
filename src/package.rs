@@ -24,6 +24,7 @@ pub struct Package<'a> {
 
 pub struct Part {
     pub name: String,
+    pub is_header_or_footer: bool,
     pub xml: String,
     pub relations: Relations,
 }
@@ -62,7 +63,7 @@ impl<'a> Package<'a> {
             }
         }
         let mut known = HashSet::from([simple(&main)]);
-        let mut names = vec![main];
+        let mut names = vec![(main, false)];
         for kind in ["/header", "/footer", "/footnotes", "/endnotes"] {
             for (_, name) in relations
                 .by_kind
@@ -70,19 +71,20 @@ impl<'a> Package<'a> {
                 .filter(|(of, _)| of.ends_with(kind))
             {
                 if known.insert(simple(name)) {
-                    names.push(name.clone());
+                    names.push((name.clone(), matches!(kind, "/header" | "/footer")));
                 }
             }
         }
         let mut parts = Vec::new();
         let mut numbers = HashMap::new();
-        for name in names {
+        for (name, is_header_or_footer) in names {
             if let Some(content) = zip.read(&name)? {
                 numbers.insert(simple(&name), parts.len());
                 parts.push(Part {
                     xml: plain(content)?,
                     relations: Relations::of(&mut zip, &name)?,
                     name,
+                    is_header_or_footer,
                 });
             }
         }
@@ -170,7 +172,7 @@ fn check_kind(zip: &mut Zip, main: &str) -> Result<()> {
 }
 
 /// A part in UTF-8, as Word writes them, without the mark that it can start with.
-fn plain(content: Vec<u8>) -> Result<String> {
+pub fn plain(content: Vec<u8>) -> Result<String> {
     let xml = String::from_utf8(content).map_err(|_| Refusal::NotPlain)?;
     let xml = if xml.starts_with(MARK) {
         xml.trim_start_matches(MARK).to_owned()
