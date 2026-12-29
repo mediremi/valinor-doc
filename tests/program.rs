@@ -2,7 +2,7 @@
 
 mod made;
 
-use made::{cfb, docx, p, zip, Doc};
+use made::{cfb, docx, files, p, pack, whole, zip, Doc};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -42,6 +42,31 @@ fn it_only_says_why_not_by_its_status() {
         (vec!["pages"], &bomb, 5),
         (vec!["pages"], &cfb(&[("Workbook", b"secreto")]), 6),
         (vec!["pages"], b"secreto", 6),
+    ] {
+        let output = run(&args, file);
+        assert_eq!(output.status.code(), Some(status));
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn a_template_and_its_pictures_are_all_that_is_written() {
+    let gif = b"GIF89a.";
+    let parts: [(&str, &str, &[u8]); 2] = [("image", "a.gif", gif), ("image", "b.gif", b"BM")];
+    let file = pack(&files(&p("secreto"), &parts));
+    let output = run(&["template"], &file);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.starts_with(b"{\"parts\":[") && output.stdout.ends_with(b"]}"));
+    assert_eq!(run(&["picture", "0"], &file).stdout, gif);
+
+    let changed = whole("<w:p><w:ins/></w:p>");
+    for (args, file, status) in [
+        (vec!["picture"], &file[..], 2),
+        (vec!["picture", "x"], &file, 2),
+        (vec!["picture", "2"], &file, 7),
+        (vec!["template"], &changed, 8),
+        (vec!["template"], &Doc::new("secreto\r").file(), 9),
+        (vec!["picture", "1"], &file, 10),
     ] {
         let output = run(&args, file);
         assert_eq!(output.status.code(), Some(status));

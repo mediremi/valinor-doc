@@ -2,14 +2,15 @@
 //! that have them (styles.xml).
 
 use crate::numbers::{Format, Level, Levels, List, Numbers, LEVELS};
-use crate::xml::{attribute, elements, is_on, number};
+use crate::styles::IN_LOOKS;
+use crate::xml::{attribute, elements, is_on, number, rounded};
 use crate::Result;
 use quick_xml::events::BytesStart;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 /// How many styles can be based on each other
-const MAX_STYLES: usize = 20;
+pub const MAX_STYLES: usize = 20;
 
 /// A longer name isn't one that Word gives to a style
 const MAX_NAME: usize = 255;
@@ -66,7 +67,30 @@ impl Numbering {
 
     /// The number of the next paragraph, by what it says of it.
     pub fn next(&mut self, paragraph: &Marks) -> Option<String> {
-        // Its style, and those that it's based on
+        let (list, level, is_spanish) = self.find(paragraph)?;
+        self.numbers.next(list, level, is_spanish)
+    }
+
+    /// The list that a paragraph is in.
+    pub fn list(&self, paragraph: &Marks) -> Option<i32> {
+        // 0 is for those that aren't in the one of their style
+        let list = self.find(paragraph).map(|(list, ..)| list);
+        list.filter(|&list| list != 0)
+    }
+
+    /// The level of a paragraph's list, and how many of its styles have a say before that:
+    /// those up to the one that has the list, or none if it says so itself.
+    pub fn level(&self, paragraph: &Marks) -> Option<(Rc<Level>, usize)> {
+        let (list, level, _) = self.find(paragraph)?;
+        let level = self.numbers.lists.get(&list)?.levels.get(level)?.clone()?;
+        let styles = self.styles_of(paragraph);
+        let with_list = styles.iter().position(|(_, marks)| marks.list.is_some());
+        let before = with_list.filter(|_| paragraph.list.is_none());
+        Some((level, before.map_or(0, |index| index + 1)))
+    }
+
+    /// A paragraph's style, and those that it's based on.
+    fn styles_of(&self, paragraph: &Marks) -> Vec<(&String, &Marks)> {
         let mut styles = Vec::new();
         let mut name = paragraph.style.as_ref().or(self.default_style.as_ref());
         while let Some((id, marks)) = name.and_then(|name| self.styles.get_key_value(name)) {
@@ -76,6 +100,12 @@ impl Numbering {
             styles.push((id, marks));
             name = marks.style.as_ref();
         }
+        styles
+    }
+
+    /// A paragraph's list and its level there, and whether it's in Spanish.
+    fn find(&self, paragraph: &Marks) -> Option<(i32, usize, bool)> {
+        let styles = self.styles_of(paragraph);
         let of_styles = || styles.iter().map(|(_, marks)| marks);
 
         let list = paragraph
@@ -92,7 +122,7 @@ impl Numbering {
             .or(of_styles().find_map(|marks| marks.language.as_ref()))
             .or(self.default_language.as_ref());
         let is_spanish = language.is_some_and(|language| is_spanish(language));
-        self.numbers.next(list, level.unwrap_or(0), is_spanish)
+        Some((list, level.unwrap_or(0), is_spanish))
     }
 
     fn read_styles(&mut self, part: Vec<u8>) -> Result<()> {
@@ -236,10 +266,34 @@ impl Numbering {
 
 impl Level {
     fn read(&mut self, name: &str, e: &BytesStart) {
+        if IN_LOOKS.contains(&name) && self.look.len() < IN_LOOKS.len() {
+            self.look.push(e.to_owned());
+        }
         match name {
             "start" => self.start = number(e, "val").unwrap_or(0),
             "numFmt" => self.format = format(&attribute(e, "val").unwrap_or_default()),
             "lvlText" => self.set_text(level_text(&attribute(e, "val").unwrap_or_default())),
+            "ind" => {
+                let hanging = rounded(e, "hanging").map(i32::saturating_neg);
+                self.indent = [
+                    rounded(e, "left").or(rounded(e, "start")),
+                    hanging.or(rounded(e, "firstLine")),
+                ];
+            },
+            "suff" => {
+                self.then = match attribute(e, "val").as_deref() {
+                    Some("space") => Some("space"),
+                    Some("nothing") => Some("nothing"),
+                    _ => None,
+                };
+            },
+            "lvlJc" => {
+                self.align = match attribute(e, "val").as_deref() {
+                    Some("right" | "end") => Some("right"),
+                    Some("center") => Some("center"),
+                    _ => None,
+                };
+            },
             "lvlRestart" => self.restarts_below = number(e, "val"),
             "isLgl" => self.is_legal = is_on(e),
             "caps" => self.is_upper_case = is_on(e),
