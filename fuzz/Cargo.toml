@@ -29,3 +29,10 @@ path = "targets/doc.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "template"
+path = "targets/template.rs"
+test = false
+doc = false
+bench = false
