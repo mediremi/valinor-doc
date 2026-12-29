@@ -11,6 +11,7 @@ mod docx;
 mod docx_numbers;
 mod flow;
 mod numbers;
+mod relations;
 mod xml;
 mod zip;
 

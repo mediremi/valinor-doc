@@ -2,7 +2,7 @@
 //! which are up to the program that wrote them.
 
 use crate::{Refusal, Result};
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 /// XML is in UTF-8, or UTF-16 if it starts by saying so.
@@ -59,6 +59,19 @@ pub fn attribute(element: &BytesStart, name: &str) -> Option<String> {
         .find(|a| a.key.local_name().into_inner() == name)?;
     let value = named.normalized_value(XmlVersion::Implicit1_0).ok()?;
     Some(value.into_owned())
+}
+
+/// The character that a reference such as `&amp;` is.
+pub fn reference(e: &BytesRef) -> Result<char> {
+    let c = match &**e {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => e.resolve_char_ref().ok().flatten(),
+    };
+    c.ok_or(Refusal::Unreadable)
 }
 
 /// The number that a property has.
