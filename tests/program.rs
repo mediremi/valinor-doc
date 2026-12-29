@@ -74,6 +74,37 @@ fn a_template_and_its_pictures_are_all_that_is_written() {
     }
 }
 
+#[test]
+fn places_to_fill_come_before_the_document() {
+    let mut input = b"\0\0\0\x01\0\0\0\x11word/document.xml\0\0\0\0\0\0\0\x03\0\0\0\x07\
+        \0\0\0\x05\xc3\x91ame\x01\0\0\0\x02An"
+        .to_vec();
+    input.extend(whole(&p("El Ñame.")));
+    let output = run(&["fill"], &input);
+    assert_eq!(output.status.code(), Some(0));
+    let json = run(&["template"], &output.stdout).stdout;
+    let json = String::from_utf8(json).unwrap();
+    assert!(json.contains("{\"t\":\"An\",\"from\":3,\"highlight\":\"yellow\"}"), "{json}");
+
+    // Another text, no such look, a place that's cut and no input at all
+    let changed = |at: usize, byte: u8| {
+        let mut input = input.clone();
+        input[at] = byte;
+        input
+    };
+    for (input, status) in [
+        (changed(43, b'e'), 7),
+        (changed(46, 2), 2),
+        (input[..20].to_vec(), 2),
+        (Vec::new(), 2),
+        (b"\0\0\0\0secreto".to_vec(), 6),
+    ] {
+        let output = run(&["fill"], &input);
+        assert_eq!(output.status.code(), Some(status));
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+}
+
 /// Few things take as much memory for their size as sections do.
 #[test]
 fn it_ends_by_itself_when_it_has_too_much_memory() {

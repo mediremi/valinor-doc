@@ -9,12 +9,15 @@ mod doc;
 mod doc_numbers;
 mod docx;
 mod docx_numbers;
+mod edits;
+mod fill;
 mod flow;
 mod json;
 mod numbers;
 mod package;
 mod pictures;
 mod places;
+mod private;
 mod relations;
 mod styles;
 mod template;
@@ -78,6 +81,7 @@ impl Document {
     }
 }
 
+pub use fill::{fill, Place};
 pub use template::template;
 
 /// One of the pictures that a `template` has, by its number there.

@@ -144,10 +144,15 @@ impl<'a> Tree<'a> {
         self.attribute(element, name)?.trim().parse().ok()
     }
 
-    /// Its first tag.
-    pub fn tag(&self, element: usize) -> BytesStart<'a> {
+    /// Its first tag, as it's written.
+    pub fn first_tag(&self, element: usize) -> &'a str {
         let Element { all, inside, .. } = &self.elements[element];
-        let tag = &self.xml[all.start + 1..inside.start - 1];
+        &self.xml[all.start..inside.start]
+    }
+
+    pub fn tag(&self, element: usize) -> BytesStart<'a> {
+        let tag = self.first_tag(element);
+        let tag = &tag[1..tag.len() - 1];
         let tag = tag.strip_suffix('/').unwrap_or(tag);
         let name = tag.split(|c: char| c.is_ascii_whitespace()).next();
         BytesStart::from_content(tag, name.unwrap_or_default().len())
