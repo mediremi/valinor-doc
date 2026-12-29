@@ -1,7 +1,7 @@
 # valinor-doc
 
 Reads the text of a Word document: a .docx, or a .doc of Word 97 to 2003. It also
-describes a .docx for another program to draw it.
+describes a .docx for another program to draw it, and fills places in one.
 
 It's made for our own needs, and may change with them: there's no promise of
 support or of stability, and it doesn't take outside contributions.
@@ -13,6 +13,7 @@ The document goes in by standard input:
     valinor-doc pages < document.docx      its text, page by page
     valinor-doc template < document.docx   its layout, as JSON
     valinor-doc picture 0 < document.docx  one of the pictures in that JSON
+    valinor-doc fill < input               a copy with other texts in some places
 
 `pages` writes 1 if these are the document's pages, or 0 if they may not be (see
 below), then how many there are, then for each its text's length in bytes and its
@@ -24,12 +25,12 @@ document. Its exit status says what happened:
 | Status | |
 |---|---|
 | 0 | It did it |
-| 2 | It was started with the wrong arguments |
+| 2 | It was started with the wrong arguments, or what `fill` got isn't what it takes |
 | 3 | The document needs a password |
 | 4 | It's damaged |
 | 5 | It's over a limit: it took more than 1 GB of memory, or has too much in it |
 | 6 | It isn't a .docx, nor a .doc of Word 97 or later. RTF, OpenDocument and Word 95 aren't |
-| 7 | What's asked for isn't there: there's no such picture |
+| 7 | What's asked for isn't there: there's no such picture, or a place has another text or can't be filled |
 | 8 | It has tracked changes or comments |
 | 9 | It's Word's, but not a plain .docx, and only `pages` can read it: a .doc, a template (.dotx), or a file with macros, a signature, XML that isn't UTF-8 or other documents in it. Saving it again as a .docx is enough |
 | 10 | The picture isn't a PNG, a JPEG or a GIF, or is over 10 MB |
@@ -204,6 +205,70 @@ weren't hidden, and a character of a font of symbols is "□".
 
 Nothing outside of the file is ever fetched, so a picture that's only linked is a box.
 
+## `fill`
+
+It writes a copy of a .docx with other texts in some of its places, which are those
+that `template` gives. Its input is how many places there are, each place, and then the
+document. A place is:
+
+1. Its part, such as `word/document.xml`
+2. Its paragraph, where it starts and where it ends: three numbers
+3. The text that has to be there. It can be nothing, from 0 to 0, only in a paragraph
+   without any text, such as an empty cell's, and not in what Word works out
+4. A byte: 0, or 1 if it's still to be filled, for its text to be highlighted in yellow
+5. The text to write, in which a tab and a new line are those of Word
+
+Numbers have 32 bits, the highest first, and a text is its length in bytes and then its
+UTF-8. For example, in hexadecimal, to write "Ana" in place of "Eva" at the start of a
+document:
+
+    00000001                                       one place
+    00000011 776f72642f646f63756d656e742e786d6c    word/document.xml
+    00000000 00000000 00000003                     paragraph 0, from 0 to 3
+    00000003 457661                                Eva
+    00                                             filled
+    00000003 416e61                                Ana
+    504b0304...                                    the .docx
+
+The new text looks like the first character that it replaces, but without a highlight or
+shading. A new line in it stretches the line before it in a justified paragraph.
+
+If any place has another text than it should, or has locked text, an object or a page
+break, or is over another place or in a header that no page shows, nothing is written
+(status 7). Neither is it if a tag around a place says what a prefix of XML is, which
+Word doesn't do there (status 9). It takes up to 10,000 places with 1 MB of text, and
+writes up to 20 MB.
+
+The rest of the document is copied as it is, byte by byte, except for what could still
+say what was there before:
+
+- The document's properties, its thumbnail, the names of those who changed it and the
+  data that its content controls show (`docProps`, `customXml` and `people.xml`) are
+  left out, as are the links from controls to that data (`dataBinding`). Fields that show
+  properties or variables are now their text.
+- The document's variables, and where its template and the data that it was merged with
+  are, are left out.
+- So are headers and footers that no page shows, and parts that nothing refers to.
+- Drawings and tables lose their names and alternative texts, and signature lines who
+  should sign.
+- A link, a form's field, a content control or a tag around a place is taken off, and its
+  text stays, without a link's style. A protection that only lets forms be filled then
+  goes too, or nobody could write there.
+- A cross-reference (`REF`) that `template` says is `locked` has the new text of its
+  bookmark too. It isn't one any more if the place starts before the bookmark. The others
+  are text, with places of their own, and are taken off if they have one.
+- The copy for older programs of a text box with a place in it is emptied. They
+  don't show that text box.
+
+These stay, and can have what was there before: names of bookmarks, codes of fields, links
+and controls that have no place in them, glossaries, what pictures show, the text of
+watermarks, the workbooks of charts and other files in the document, and what Word works
+out again by itself, such as a table of contents. The last is `locked` in what `template`
+says of the copy.
+
+If a bookmark has nothing left in it, Word shows an error in what refers to it once it
+works that out again.
+
 ## How it's safe
 
 It's made to be safe with a damaged or malicious document: it opens no files,
@@ -216,8 +281,8 @@ strangers' documents should still limit its time and memory, and what it can ope
 - What's decompressed is limited to 128 MB for a document, and the memory that it
   asks for to 1 GB.
 - XML that defines its own entities is refused, and nothing takes more stack for
-  being deep. Tables and text boxes can be 32 deep in each other, and for `template`,
-  elements 1,000.
+  being deep. Tables and text boxes can be 32 deep in each other, and for `template`
+  and `fill`, elements 1,000.
 - A chain of sectors that goes round is refused, as are pieces of text that
   together are longer than the file.
 - A document of more than 20,000 pages is refused.
@@ -244,7 +309,7 @@ To build the program that's released, for this computer or for any Linux:
 
 ### Fuzzing
 
-`fuzz/` has a target for each format and for `template`, for
+`fuzz/` has a target for each format, for `template` and for `fill`, for
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), with AddressSanitizer:
 
     cargo install --locked cargo-fuzz --version 0.13.2
